@@ -3680,6 +3680,8 @@ func handleChatStreaming(
                     cont.yield(sseChunk(
                         modelId: modelId, reasoningContent: text, content: nil, finishReason: nil))
                 }
+            case .steering:
+                break
             }
         }
         // Safety net: the tail is normally released in `case .info`, but a stream that
@@ -3812,6 +3814,8 @@ func handleChatNonStreaming(
         case .reasoning(let text):
             separateReasoning = (separateReasoning ?? "") + text
             completionTokenCount += 1
+        case .steering:
+            break
         }
     }
     print("")  // end the real-time token stream line
@@ -4153,7 +4157,7 @@ func handleTextStreaming(
                         cont.yield(sseTextChunk(modelId: modelId, text: releasable, finishReason: nil))
                     }
                 }
-            case .toolCall, .rejectedToolCall:
+            case .toolCall, .rejectedToolCall, .steering:
                 // Text-completion endpoint: tool calling has no wire representation here.
                 break
             case .info(let info):
@@ -4238,7 +4242,7 @@ func handleTextNonStreaming(
         case .info(let info):
             generationStopReason = info.stopReason
             completionTokenCount = info.generationTokenCount  // real count; see handleChatStreaming
-        case .toolCall, .rejectedToolCall:
+        case .toolCall, .rejectedToolCall, .steering:
             break
         case .reasoning:
             // Text completions keep reasoning inline in the generated text.
