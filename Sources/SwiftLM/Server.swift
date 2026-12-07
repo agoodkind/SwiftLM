@@ -2610,6 +2610,9 @@ func handleChatCompletion(
         prefillStepSize: config.prefillSize
     )
     generateParams.prefill.progress = forwardPrefillProgress
+    if chatReq.logprobs == true {
+        generateParams.logProbabilities = 0
+    }
     // ── Seed ──
     // The samplers draw from their own RandomState, which only `GenerateParameters.seed`
     // seeds; seeding the global generator alone left the request's `seed` without any
@@ -3363,6 +3366,7 @@ func handleChatStreaming(
         var stopped = false
         var firstToken = true
         var tracker = ThinkingStateTracker(startInThinking: enableThinking && thinkingPreOpened)
+        var trackInlineThinking = enableThinking
         // Raw characters handed to the thinking tracker — not necessarily characters on
         // the wire, since the tracker may still be holding a partial tag — plus the tail
         // withheld because it could still open a stop sequence. Counting consumption
@@ -3416,7 +3420,7 @@ func handleChatStreaming(
             jsonBuffering = false
             let cleaned = jsonModeFlushText(jsonBuffer)
             jsonBuffer = ""
-            let (rText, cText) = enableThinking ? tracker.process(cleaned) : ("", cleaned)
+            let (rText, cText) = trackInlineThinking ? tracker.process(cleaned) : ("", cleaned)
             if !rText.isEmpty || !cText.isEmpty {
                 cont.yield(sseChunk(
                     modelId: modelId,
@@ -3435,6 +3439,23 @@ func handleChatStreaming(
         for await generation in stream {
             if stopped { break }
             switch generation {
+            case .chunk, .reasoning:
+                if firstToken {
+                    firstToken = false
+                    heartbeatTask?.cancel()
+                    heartbeatTask = nil
+                    activePrefillProgressHook = nil
+                    await prefillState.finish()
+                    let prefillDur = Date().timeIntervalSince(prefillStart)
+                    let prefillTokPerSec = prefillDur > 0 ? Double(promptTokenCount) / prefillDur : 0
+                    let memSnap = MemoryUtils.snapshot()
+                    print("srv  slot update: id 0 | prefill done | n_tokens=\(promptTokenCount), t=\(String(format: "%.2f", prefillDur))s, \(String(format: "%.1f", prefillTokPerSec))t/s | OS_RAM=\(String(format: "%.1f", memSnap.os))GB | MEM_DEMAND=\(String(format: "%.1f", memSnap.demand))GB | GPU_MEM=\(String(format: "%.1f", memSnap.gpu))GB")
+                    print("srv  generate: id 0 | ", terminator: "")
+                }
+            default:
+                break
+            }
+            switch generation {
             case .chunk(let text, _, let tokenLogprob):
                 completionTokenCount += 1
                 fullText += text
@@ -3452,20 +3473,6 @@ func handleChatStreaming(
                 // GPU yield: prevent Metal from starving macOS WindowServer
                 if completionTokenCount % 8 == 0 {
                     try? await Task.sleep(for: .microseconds(50))
-                }
-                // Signal first token — stops the prefill heartbeat task
-                if firstToken {
-                    // First decode token: cancel heartbeat and clear the prefill progress hook.
-                    heartbeatTask?.cancel()
-                    heartbeatTask = nil
-                    activePrefillProgressHook = nil
-                    await prefillState.finish()
-                    let prefillDur = Date().timeIntervalSince(prefillStart)
-                    let prefillTokPerSec = prefillDur > 0 ? Double(promptTokenCount) / prefillDur : 0
-                    let memSnap = MemoryUtils.snapshot()
-                    print("srv  slot update: id 0 | prefill done | n_tokens=\(promptTokenCount), t=\(String(format: "%.2f", prefillDur))s, \(String(format: "%.1f", prefillTokPerSec))t/s | OS_RAM=\(String(format: "%.1f", memSnap.os))GB | MEM_DEMAND=\(String(format: "%.1f", memSnap.demand))GB | GPU_MEM=\(String(format: "%.1f", memSnap.gpu))GB")
-                    print("srv  generate: id 0 | ", terminator: "")
-                    firstToken = false
                 }
                 if tokenEcho {
                     print(text, terminator: "")
@@ -3515,7 +3522,7 @@ func handleChatStreaming(
                 emittedTextCount += survivingText.count
 
                 // ── Route text through thinking state machine ──
-                let (reasoningText, contentText) = enableThinking
+                let (reasoningText, contentText) = trackInlineThinking
                     ? tracker.process(survivingText)
                     : ("", survivingText)
 
@@ -3527,7 +3534,7 @@ func handleChatStreaming(
                                             finishReason: nil))
                     }
                     // Drain anything still held for a partial tag that never completed.
-                    if enableThinking {
+                    if trackInlineThinking {
                         let (r, c) = tracker.flush()
                         if !r.isEmpty || !c.isEmpty {
                             cont.yield(sseChunk(modelId: modelId, reasoningContent: r.isEmpty ? nil : r,
@@ -3613,7 +3620,7 @@ func handleChatStreaming(
                     // The withheld tail never became a stop sequence, so it is ordinary
                     // output and must not be dropped.
                     if !heldStopTail.isEmpty {
-                        let (r, c) = enableThinking
+                        let (r, c) = trackInlineThinking
                             ? tracker.process(heldStopTail) : ("", heldStopTail)
                         heldStopTail = ""
                         if !r.isEmpty || !c.isEmpty {
@@ -3623,7 +3630,7 @@ func handleChatStreaming(
                     }
                     // Drain text the tracker was holding on a partial tag that never
                     // completed, otherwise the tail of the response is dropped (#108).
-                    if enableThinking {
+                    if trackInlineThinking {
                         let (r, c) = tracker.flush()
                         if !r.isEmpty || !c.isEmpty {
                             cont.yield(sseChunk(modelId: modelId,
@@ -3666,9 +3673,13 @@ func handleChatStreaming(
                         fflush(stdout)
                     }
                 }
-            case .reasoning:
-                // Chat requests use inline reasoning so the tracker can parse the model tags.
-                break
+            case .reasoning(let text):
+                trackInlineThinking = false
+                completionTokenCount += 1
+                if enableThinking, !text.isEmpty {
+                    cont.yield(sseChunk(
+                        modelId: modelId, reasoningContent: text, content: nil, finishReason: nil))
+                }
             }
         }
         // Safety net: the tail is normally released in `case .info`, but a stream that
@@ -3680,14 +3691,14 @@ func handleChatStreaming(
             flushJSONBuffer()
         }
         if !stopped && !heldStopTail.isEmpty {
-            let (r, c) = enableThinking ? tracker.process(heldStopTail) : ("", heldStopTail)
+            let (r, c) = trackInlineThinking ? tracker.process(heldStopTail) : ("", heldStopTail)
             heldStopTail = ""
             if !r.isEmpty || !c.isEmpty {
                 cont.yield(sseChunk(modelId: modelId, reasoningContent: r.isEmpty ? nil : r,
                                     content: c.isEmpty ? nil : c, finishReason: nil))
             }
         }
-        if !stopped && enableThinking {
+        if !stopped && trackInlineThinking {
             let (r, c) = tracker.flush()
             if !r.isEmpty || !c.isEmpty {
                 cont.yield(sseChunk(modelId: modelId,
@@ -3731,6 +3742,7 @@ func handleChatNonStreaming(
     onPrefillDone: (() async -> Void)? = nil
 ) async throws -> Response {
     var fullText = ""
+    var separateReasoning: String?
     var completionTokenCount = 0
     var collectedToolCalls: [ToolCallResponse] = []
     var tcIndex = 0
@@ -3797,9 +3809,9 @@ func handleChatNonStreaming(
             if let onPrefillDone { await onPrefillDone() }
             generationStopReason = info.stopReason
             completionTokenCount = info.generationTokenCount  // real count; see handleChatStreaming
-        case .reasoning:
-            // Chat requests use inline reasoning so the handler can parse the model tags.
-            break
+        case .reasoning(let text):
+            separateReasoning = (separateReasoning ?? "") + text
+            completionTokenCount += 1
         }
     }
     print("")  // end the real-time token stream line
@@ -3825,7 +3837,9 @@ func handleChatNonStreaming(
     // ── Thinking: extract <think>…</think> into reasoning_content ──
     var reasoningContent: String? = nil
     var responseContent = fullText
-    if enableThinking {
+    if enableThinking, let separateReasoning {
+        reasoningContent = separateReasoning.isEmpty ? nil : separateReasoning
+    } else if enableThinking {
         print("srv debug: pre-extract fullText=\(fullText.prefix(40).debugDescription)")
         let (extracted, remaining) = extractThinkingBlock(from: fullText, alreadyOpen: thinkingPreOpened)
         print("srv debug: extracted=\(extracted != nil ? "true" : "false"), remaining_len=\(remaining.count)")

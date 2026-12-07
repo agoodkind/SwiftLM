@@ -145,9 +145,11 @@ final class ThinkingExtractionTests: XCTestCase {
 
     private func nonStreamingMessage(
         for text: String,
-        thinkingPreOpened: Bool
+        thinkingPreOpened: Bool,
+        separateReasoning: String? = nil
     ) async throws -> (reasoning: String?, content: String?) {
         let (stream, continuation) = AsyncStream<Generation>.makeStream()
+        if let separateReasoning { continuation.yield(.reasoning(separateReasoning)) }
         continuation.yield(.chunk(text, tokenId: 1, logprob: 0))
         continuation.yield(.info(GenerateCompletionInfo(
             promptTokenCount: 3, generationTokenCount: 1,
@@ -194,5 +196,12 @@ final class ThinkingExtractionTests: XCTestCase {
             thinkingPreOpened: true)
         XCTAssertEqual(preOpened.reasoning, "step 1")
         XCTAssertEqual(preOpened.content, "See </thinking>.")
+    }
+
+    func testHandleChatNonStreamingKeepsSeparateReasoningAndAnswer() async throws {
+        let result = try await nonStreamingMessage(
+            for: "Answer", thinkingPreOpened: true, separateReasoning: "step 1")
+        XCTAssertEqual(result.reasoning, "step 1")
+        XCTAssertEqual(result.content, "Answer")
     }
 }

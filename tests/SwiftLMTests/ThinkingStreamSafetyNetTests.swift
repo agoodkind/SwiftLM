@@ -78,6 +78,15 @@ final class ThinkingStreamSafetyNetTests: XCTestCase {
         return (reasoning, content)
     }
 
+    func testSeparateReasoningDoesNotConsumeAnswerWithPreOpenedThinking() async throws {
+        let result = try await streamDeltas(
+            for: [.reasoning("step 1"), .chunk("Answer", tokenId: 1, logprob: 0)],
+            thinkingPreOpened: true
+        )
+        XCTAssertEqual(result.reasoning, "step 1")
+        XCTAssertEqual(result.content, "Answer")
+    }
+
     /// Response text held on a trailing partial-tag suffix (`<`) must be flushed even
     /// when the generation stream ends without `.info`.
     func testHeldContentPartialTagIsFlushedWithoutInfo() async throws {
