@@ -152,7 +152,7 @@ Release b782 ([raw data](docs/profiling/m6/qwen36_35b_a3b_4bit.md)). ‡ At 40.8
 
 ### What 32 GB exposed
 
-| 8.5K-token prompt, Qwen3.8-27B-4bit | Before (old pin) | After (this release) |
+| Prompt with 8.5K tokens on Qwen3.8-27B-4bit | Before (old pin) | After (this release) |
 |---|---|---|
 | Prefill | 33.4 tok/s | **~264 tok/s** (≈8×; measured at 9.8K on b782) |
 | Peak memory | 38 GB process footprint | **≤19 GB** process (16.1–16.7 GB process, 16.1 GB GPU peak at 9.8K on b782) |

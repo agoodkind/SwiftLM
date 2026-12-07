@@ -82,7 +82,7 @@ final class ThinkingStreamSafetyNetTests: XCTestCase {
     /// when the generation stream ends without `.info`.
     func testHeldContentPartialTagIsFlushedWithoutInfo() async throws {
         let result = try await streamDeltas(for: [
-            .chunk("the value of x <", tokenId: 1),
+            .chunk("the value of x <", tokenId: 1, logprob: 0),
         ])
         XCTAssertEqual(result.reasoning, "")
         XCTAssertEqual(result.content, "the value of x <")
@@ -92,7 +92,7 @@ final class ThinkingStreamSafetyNetTests: XCTestCase {
     /// to `reasoning_content` when a pre-opened stream ends without `.info`.
     func testHeldReasoningPartialTagIsFlushedWithoutInfo() async throws {
         let result = try await streamDeltas(
-            for: [.chunk("still thinking </", tokenId: 1)],
+            for: [.chunk("still thinking </", tokenId: 1, logprob: 0)],
             thinkingPreOpened: true
         )
         XCTAssertEqual(result.reasoning, "still thinking </")
@@ -103,7 +103,7 @@ final class ThinkingStreamSafetyNetTests: XCTestCase {
     /// into `tracker.process` in the post-loop safety net; `tracker.flush()` must release it.
     func testHeldStopTailMatchingTagPrefixIsFlushedWithoutInfo() async throws {
         let result = try await streamDeltas(
-            for: [.chunk("score <", tokenId: 1)],
+            for: [.chunk("score <", tokenId: 1, logprob: 0)],
             stopSequences: ["<END>"]
         )
         XCTAssertEqual(result.reasoning, "")
@@ -114,7 +114,7 @@ final class ThinkingStreamSafetyNetTests: XCTestCase {
     /// safety net; text ending in `<` must still be drained when `.info` never arrives.
     func testJSONModeBufferEndingInTagPrefixIsFlushedWithoutInfo() async throws {
         let result = try await streamDeltas(
-            for: [.chunk("{\"expr\": \"a <", tokenId: 1)],
+            for: [.chunk("{\"expr\": \"a <", tokenId: 1, logprob: 0)],
             jsonMode: true
         )
         XCTAssertEqual(result.reasoning, "")

@@ -148,7 +148,7 @@ final class ThinkingExtractionTests: XCTestCase {
         thinkingPreOpened: Bool
     ) async throws -> (reasoning: String?, content: String?) {
         let (stream, continuation) = AsyncStream<Generation>.makeStream()
-        continuation.yield(.chunk(text, tokenId: 1))
+        continuation.yield(.chunk(text, tokenId: 1, logprob: 0))
         continuation.yield(.info(GenerateCompletionInfo(
             promptTokenCount: 3, generationTokenCount: 1,
             promptTime: 0, generationTime: 0, stopReason: .stop)))

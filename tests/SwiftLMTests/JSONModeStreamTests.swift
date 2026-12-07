@@ -63,7 +63,7 @@ final class JSONModeStreamTests: XCTestCase {
     }
 
     private func chunks(_ pieces: [String]) -> [Generation] {
-        pieces.enumerated().map { .chunk($1, tokenId: $0 + 1) }
+        pieces.enumerated().map { .chunk($1, tokenId: $0 + 1, logprob: 0) }
     }
 
     /// Streams `events` through the chat handler and returns the content deltas it put
@@ -104,14 +104,14 @@ final class JSONModeStreamTests: XCTestCase {
     /// never reached the client.
     func testReplyShorterThanTheFlushThresholdIsSentWhenTheStreamEnds() async throws {
         let deltas = try await contentDeltas(for: [
-            .chunk("{\"ok\": true}", tokenId: 1), info(stopReason: .stop, tokens: 5),
+            .chunk("{\"ok\": true}", tokenId: 1, logprob: 0), info(stopReason: .stop, tokens: 5),
         ])
         XCTAssertEqual(deltas.joined(), "{\"ok\": true}")
     }
 
     /// A stream that ends without `.info` (an error, a cancelled decode) keeps what it had.
     func testBufferIsSentWhenTheStreamEndsWithoutInfo() async throws {
-        let deltas = try await contentDeltas(for: [.chunk("{\"ok\": true}", tokenId: 1)])
+        let deltas = try await contentDeltas(for: [.chunk("{\"ok\": true}", tokenId: 1, logprob: 0)])
         XCTAssertEqual(deltas.joined(), "{\"ok\": true}")
     }
 
@@ -132,7 +132,7 @@ final class JSONModeStreamTests: XCTestCase {
 
     func testOutsideJSONModeTheChunkIsForwardedAsIs() async throws {
         let deltas = try await contentDeltas(
-            for: [.chunk("{\"ok\": true}", tokenId: 1), info(stopReason: .stop, tokens: 5)],
+            for: [.chunk("{\"ok\": true}", tokenId: 1, logprob: 0), info(stopReason: .stop, tokens: 5)],
             jsonMode: false)
         XCTAssertEqual(deltas, ["{\"ok\": true}"])
     }

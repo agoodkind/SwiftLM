@@ -69,7 +69,7 @@ final class DFlashStreamBridgeTests: XCTestCase {
             let generation = dflashGenerationStream(
                 events.stream, tokenLimit: 1_000, stopTokenIDs: [], handler: SpellingHandler())
             for await item in generation {
-                if case .chunk(let text, _) = item { received.append(text) }
+                if let text = item.chunk { received.append(text) }
                 if received.count == 3 { break }
             }
         }
@@ -95,7 +95,8 @@ final class DFlashStreamBridgeTests: XCTestCase {
         let handler = SpellingHandler(holdBack: [1], flushAtEnd: "end ")
         for await item in dflashGenerationStream(events, tokenLimit: 3, stopTokenIDs: [], handler: handler) {
             switch item {
-            case .chunk(let text, _): chunks.append(text)
+            case .chunk:
+                if let text = item.chunk { chunks.append(text) }
             case .info(let i): info = i
             default: break
             }
@@ -126,7 +127,7 @@ final class DFlashStreamBridgeTests: XCTestCase {
         for await item in dflashGenerationStream(
             events, tokenLimit: 10, stopTokenIDs: [99], handler: SpellingHandler(seen: seen))
         {
-            if case .chunk(let text, _) = item { chunks.append(text) }
+            if case .chunk(let text, _, _) = item { chunks.append(text) }
         }
         XCTAssertEqual(chunks, ["t5 "])
         XCTAssertEqual(seen.tokens, [5])
@@ -156,7 +157,7 @@ final class DFlashStreamBridgeTests: XCTestCase {
             events, tokenLimit: 10, stopTokenIDs: [99], handler: SpellingHandler(seen: seen))
         {
             switch item {
-            case .chunk(let text, _): chunks.append(text)
+            case .chunk(let text, _, _): chunks.append(text)
             case .info(let i): infos.append(i)
             default: break
             }
@@ -181,7 +182,7 @@ final class DFlashStreamBridgeTests: XCTestCase {
                 handler: SpellingHandler(stopAt: 3, flushAtEnd: "end "))
             for await item in generation {
                 switch item {
-                case .chunk(let text, _): chunks.append(text)
+                case .chunk(let text, _, _): chunks.append(text)
                 case .info(let i): info = i
                 default: break
                 }
@@ -221,7 +222,7 @@ final class DFlashStreamBridgeTests: XCTestCase {
         var info: GenerateCompletionInfo?
         for await item in dflashGenerationStream(events, tokenLimit: 1_000, stopTokenIDs: [], handler: handler) {
             switch item {
-            case .chunk(let text, _): content += text
+            case .chunk(let text, _, _): content += text
             case .toolCall(let call): calls.append(call)
             case .info(let i): info = i
             default: break
@@ -266,7 +267,7 @@ private struct SpellingHandler: TokenLoopHandler {
         seen.tokens.append(token)
         if token == stopAt { return .stop }
         if holdBack.contains(token) { return .more }
-        return emit(.chunk("t\(token) ", tokenId: token)) ? .more : .cancelled
+        return emit(.chunk("t\(token) ", tokenId: token, logprob: 0)) ? .more : .cancelled
     }
 
     mutating func onStopToken(
@@ -278,7 +279,7 @@ private struct SpellingHandler: TokenLoopHandler {
     }
 
     mutating func onGenerationEnd(emit: (sending Generation) -> Bool) -> TokenLoopDisposition {
-        if let flushAtEnd { _ = emit(.chunk(flushAtEnd, tokenId: -1)) }
+        if let flushAtEnd { _ = emit(.chunk(flushAtEnd, tokenId: -1, logprob: 0)) }
         return .more
     }
 

@@ -403,21 +403,21 @@ final class ProgressTracker {
         } else if fraction == 0.0 {
              completedMB = "0.0"
         }
-        
+
         let barLength = 20
         let completedBars = min(barLength, Int(fraction * Double(barLength)))
         let emptyBars = max(0, barLength - completedBars)
-        
+
         var bars = ""
         if completedBars > 0 {
             bars += String(repeating: "=", count: completedBars - 1) + ">"
         }
         bars += String(repeating: " ", count: emptyBars)
-        
+
         let pctStr = String(format: "%3d%%", pct)
         let spinner = self.spinnerFrames[self.frameIndex]
         let speedText = "| Speed: \(self.speedStr)"
-        
+
         return String(format: "\r[SwiftLM] Download: [%@] %@ %@ (%@ MB / %@ MB) %@", bars, pctStr, spinner, completedMB, totalMB, speedText)
     }
 
@@ -987,6 +987,10 @@ struct MLXServer: AsyncParsableCommand {
             case .fullGPU:
                 Memory.cacheLimit = plan.recommendedCacheLimit
                 print("[SwiftLM] \(plan.strategy.emoji) Memory strategy: FULL GPU (\(String(format: "%.1f", plan.weightMemoryGB))GB model, \(String(format: "%.1f", system.availableRAMGB))GB available, cache limited to \(plan.recommendedCacheLimit / (1024*1024))MB)")
+                // Limit MLX allocations to 80% of physical RAM.
+                let memoryBackstopBytes = Int(Double(system.totalRAMBytes) * 0.8)
+                Memory.memoryLimit = memoryBackstopBytes
+                print("[SwiftLM]    memory ceiling capped at \(memoryBackstopBytes / (1024*1024*1024))GB (80% of physical RAM)")
             case .swapAssisted:
                 if self.streamExperts {
                     // SSD Streaming: expert weights are mmap'd from SSD via the OS page cache.
@@ -1540,6 +1544,7 @@ struct MLXServer: AsyncParsableCommand {
             let activeMemMB = Memory.activeMemory / (1024 * 1024)
             let peakMemMB = Memory.peakMemory / (1024 * 1024)
             let cacheMemMB = Memory.cacheMemory / (1024 * 1024)
+            let allocationLimitMB = Memory.memoryLimit / (1024 * 1024)
             let deviceInfo = GPU.deviceInfo()
             let totalMemMB = deviceInfo.memorySize / (1024 * 1024)
             let snapshot = await stats.snapshot()
@@ -1567,7 +1572,7 @@ struct MLXServer: AsyncParsableCommand {
                 }
             }
             let payload = """
-{"status":"ok","model":"\(modelId)","vision":\(loadedAsVision),"memory":{"active_mb":\(activeMemMB),"peak_mb":\(peakMemMB),"cache_mb":\(cacheMemMB),"total_system_mb":\(totalMemMB),"gpu_architecture":"\(deviceInfo.architecture)"},"stats":{"requests_total":\(snapshot.requestsTotal),"requests_active":\(snapshot.requestsActive),"tokens_generated":\(snapshot.tokensGenerated),"avg_tokens_per_sec":\(String(format: "%.2f", snapshot.avgTokensPerSec))}\(partitionJson)}
+{"status":"ok","model":"\(modelId)","vision":\(loadedAsVision),"memory":{"active_mb":\(activeMemMB),"peak_mb":\(peakMemMB),"cache_mb":\(cacheMemMB),"limit_mb":\(allocationLimitMB),"total_system_mb":\(totalMemMB),"gpu_architecture":"\(deviceInfo.architecture)"},"stats":{"requests_total":\(snapshot.requestsTotal),"requests_active":\(snapshot.requestsActive),"tokens_generated":\(snapshot.tokensGenerated),"avg_tokens_per_sec":\(String(format: "%.2f", snapshot.avgTokensPerSec))}\(partitionJson)}
 """
             return Response(
                 status: .ok,
@@ -3065,7 +3070,7 @@ func handleChatCompletion(
             startGeneration: startGeneration, modelId: modelId, stopSequences: stopSequences,
             includeUsage: includeUsage, promptTokenCount: promptTokenCount,
             enableThinking: enableThinking, thinkingPreOpened: thinkingPreOpened,
-            jsonMode: jsonMode, tokenEcho: config.tokenEcho,
+            jsonMode: jsonMode, logprobs: chatReq.logprobs == true, tokenEcho: config.tokenEcho,
             allowedToolCalls: chatReq.allowedToolCalls, slot: slot,
             stats: stats, genStart: genStart, prefillStart: prefillStart,
             emitPrefillProgress: emitPrefillProgress
@@ -3081,7 +3086,8 @@ func handleChatCompletion(
             return try await handleChatNonStreaming(
                 stream: stream, modelId: modelId, stopSequences: stopSequences,
                 promptTokenCount: promptTokenCount, enableThinking: enableThinking,
-                thinkingPreOpened: thinkingPreOpened, jsonMode: jsonMode, tokenEcho: config.tokenEcho,
+                thinkingPreOpened: thinkingPreOpened, jsonMode: jsonMode,
+                logprobs: chatReq.logprobs == true, tokenEcho: config.tokenEcho,
                 allowedToolCalls: chatReq.allowedToolCalls,
                 slot: slot, stats: stats, genStart: genStart, prefillStart: prefillStart,
                 onPrefillDone: onPrefillDone
@@ -3298,6 +3304,7 @@ func handleChatStreaming(
     enableThinking: Bool = false,
     thinkingPreOpened: Bool = false,
     jsonMode: Bool = false,
+    logprobs: Bool = false,
     tokenEcho: Bool = true,
     allowedToolCalls: Set<String>? = nil,
     slot: GenerationSlot,
@@ -3428,10 +3435,20 @@ func handleChatStreaming(
         for await generation in stream {
             if stopped { break }
             switch generation {
-            case .chunk(let text, _):
+            case .chunk(let text, _, let tokenLogprob):
                 completionTokenCount += 1
                 fullText += text
                 unscannedStopChars += text.count
+                // Per-token OpenAI logprobs entry (chosen-token logprob; producer-only, no alternatives).
+                // Token string reuses the streaming detokenizer output `text`; no Tokenizer is in scope here.
+                let logprobsEntry: [[String: Any]]? = logprobs
+                    ? [[
+                        "token": text,
+                        "logprob": Double(tokenLogprob),
+                        "bytes": Array(text.utf8).map { Int($0) },
+                        "top_logprobs": [],
+                      ]]
+                    : nil
                 // GPU yield: prevent Metal from starving macOS WindowServer
                 if completionTokenCount % 8 == 0 {
                     try? await Task.sleep(for: .microseconds(50))
@@ -3537,7 +3554,8 @@ func handleChatStreaming(
                             modelId: modelId,
                             reasoningContent: hasReasoning ? reasoningText : nil,
                             content: hasContent ? contentText : nil,
-                            finishReason: nil
+                            finishReason: nil,
+                            logprobsContent: logprobsEntry
                         ))
                     }
                     // If tracker buffer is holding a partial tag, nothing to emit yet — that's fine.
@@ -3648,9 +3666,8 @@ func handleChatStreaming(
                         fflush(stdout)
                     }
                 }
-            default:
-                // Events this build does not model (mlx-swift-lm's `.reasoning`, from the 2026-10
-                // upstream sync) are ignored: SwiftLM still splits `<think>` out of `.chunk` text itself.
+            case .reasoning:
+                // Chat requests use inline reasoning so the tracker can parse the model tags.
                 break
             }
         }
@@ -3704,6 +3721,7 @@ func handleChatNonStreaming(
     enableThinking: Bool = false,
     thinkingPreOpened: Bool = false,
     jsonMode: Bool = false,
+    logprobs: Bool = false,
     tokenEcho: Bool = true,
     allowedToolCalls: Set<String>? = nil,
     slot: GenerationSlot,
@@ -3718,12 +3736,20 @@ func handleChatNonStreaming(
     var tcIndex = 0
     var generationStopReason: GenerateStopReason = .stop
     var firstToken = true
+    var logprobsEntries: [LogprobEntry] = []
     let stopWindow = stopScanWindow(stopSequences)
     generationLoop: for await generation in stream {
         switch generation {
-        case .chunk(let text, _):
+        case .chunk(let text, _, let tokenLogprob):
             fullText += text
             completionTokenCount += 1
+            if logprobs {
+                logprobsEntries.append(LogprobEntry(
+                    token: text,
+                    logprob: Double(tokenLogprob),
+                    bytes: Array(text.utf8).map { Int($0) }
+                ))
+            }
             // End generation at the first stop sequence, as the streaming path does. The
             // text is trimmed below either way; continuing only spends compute and bills
             // the client for tokens that are discarded. `.info` never arrives on this
@@ -3771,9 +3797,8 @@ func handleChatNonStreaming(
             if let onPrefillDone { await onPrefillDone() }
             generationStopReason = info.stopReason
             completionTokenCount = info.generationTokenCount  // real count; see handleChatStreaming
-        default:
-            // Events this build does not model (mlx-swift-lm's `.reasoning`, from the 2026-10
-            // upstream sync) are ignored: SwiftLM still splits `<think>` out of `.chunk` text itself.
+        case .reasoning:
+            // Chat requests use inline reasoning so the handler can parse the model tags.
             break
         }
     }
@@ -3837,7 +3862,8 @@ func handleChatNonStreaming(
                     reasoningContent: reasoningContent,
                     toolCalls: hasToolCalls ? collectedToolCalls : nil
                 ),
-                finishReason: hasToolCalls ? "tool_calls" : finishReason
+                finishReason: hasToolCalls ? "tool_calls" : finishReason,
+                logprobs: logprobs ? LogprobsContent(content: logprobsEntries) : nil
             )
         ],
         usage: TokenUsage(promptTokens: promptTokenCount, completionTokens: completionTokenCount, totalTokens: totalTokens),
@@ -4071,7 +4097,7 @@ func handleTextStreaming(
         for await generation in stream {
             if stopped { break }
             switch generation {
-            case .chunk(let text, _):
+            case .chunk(let text, _, _):
                 if firstToken {
                     heartbeatTask?.cancel()
                     heartbeatTask = nil
@@ -4142,9 +4168,8 @@ func handleTextStreaming(
                     cont.yield("data: [DONE]\n\n")
                     cont.finish()
                 }
-            default:
-                // Events this build does not model (mlx-swift-lm's `.reasoning`, from the 2026-10
-                // upstream sync) are ignored: SwiftLM still splits `<think>` out of `.chunk` text itself.
+            case .reasoning:
+                // Text completions keep reasoning inline in the generated text.
                 break
             }
         }
@@ -4183,7 +4208,7 @@ func handleTextNonStreaming(
     let stopWindow = stopScanWindow(stopSequences)
     generationLoop: for await generation in stream {
         switch generation {
-        case .chunk(let text, _):
+        case .chunk(let text, _, _):
             fullText += text
             completionTokenCount += 1
             // See handleChatNonStreaming: stop generating at the first stop sequence.
@@ -4201,9 +4226,8 @@ func handleTextNonStreaming(
             completionTokenCount = info.generationTokenCount  // real count; see handleChatStreaming
         case .toolCall, .rejectedToolCall:
             break
-        default:
-            // Events this build does not model (mlx-swift-lm's `.reasoning`, from the 2026-10
-            // upstream sync) are ignored: SwiftLM still splits `<think>` out of `.chunk` text itself.
+        case .reasoning:
+            // Text completions keep reasoning inline in the generated text.
             break
         }
     }
@@ -4787,7 +4811,7 @@ func sseErrorChunk(_ error: Error) -> String {
 /// - reasoningContent: if non-nil, added to delta as "reasoning_content" (llama-server thinking style)
 /// - content: if non-nil, added to delta as "content" (standard response text)
 /// Both may be nil simultaneously (used for the final finish_reason chunk).
-func sseChunk(modelId: String, reasoningContent: String?, content: String?, finishReason: String?) -> String {
+func sseChunk(modelId: String, reasoningContent: String?, content: String?, finishReason: String?, logprobsContent: [[String: Any]]? = nil) -> String {
     var deltaObj: [String: Any] = [:]
     // Always include role on the very first chunk when we have content
     if reasoningContent != nil || content != nil {
@@ -4803,6 +4827,9 @@ func sseChunk(modelId: String, reasoningContent: String?, content: String?, fini
         "index": 0,
         "delta": deltaObj,
     ]
+    if let logprobsContent {
+        choiceObj["logprobs"] = ["content": logprobsContent]
+    }
     if let finishReason {
         choiceObj["finish_reason"] = finishReason
     }
@@ -5011,7 +5038,7 @@ struct ChatCompletionRequest: Decodable {
             let text = textContent
             let imgs = extractImages()
             let aud = extractAudio()
-            
+
             switch role {
             case "system", "developer":
                 return .system(text, images: imgs, audios: aud)
@@ -5128,6 +5155,10 @@ struct ChatCompletionRequest: Decodable {
     let thinkingBudget: Int?
     /// Top-level thinking override emitted by Aegis-AI gateway
     let enableThinking: Bool?
+    /// OpenAI logprobs: when true, emit chosen-token log-probabilities in the response.
+    let logprobs: Bool?
+    /// OpenAI top_logprobs: number of alternative tokens to return per position (not implemented; parsed for compatibility).
+    let topLogprobs: Int?
     /// Number of bits for native MLX quantized KV cache (nil = no quantization).
     /// Only 4 and 8 are supported by the underlying MLX QuantizedKVCache.
     /// Enables `QuantizedKVCache` instead of `KVCacheSimple`.  Separate from `--turbo-kv`.
@@ -5147,6 +5178,8 @@ struct ChatCompletionRequest: Decodable {
         case responseFormat = "response_format"
         case chatTemplateKwargs = "chat_template_kwargs"
         case enableThinking = "enable_thinking"
+        case logprobs
+        case topLogprobs = "top_logprobs"
         case thinkingBudget = "thinking_budget"
         case kvBits = "kv_bits"
         case toolChoice = "tool_choice"
@@ -5291,10 +5324,45 @@ struct Choice: Encodable {
     let index: Int
     let message: AssistantMessage
     let finishReason: String
+    /// OpenAI logprobs: chosen-token log-probabilities. Nil (and omitted) unless requested.
+    let logprobs: LogprobsContent?
+
+    init(index: Int, message: AssistantMessage, finishReason: String, logprobs: LogprobsContent? = nil) {
+        self.index = index
+        self.message = message
+        self.finishReason = finishReason
+        self.logprobs = logprobs
+    }
 
     enum CodingKeys: String, CodingKey {
-        case index, message
+        case index, message, logprobs
         case finishReason = "finish_reason"
+    }
+}
+
+/// OpenAI `logprobs` object attached to a chat choice: `{ "content": [ ... ] }`.
+struct LogprobsContent: Encodable {
+    let content: [LogprobEntry]
+}
+
+/// One OpenAI logprobs content entry: the chosen token, its log-probability, and UTF-8 bytes.
+/// `topLogprobs` stays empty in this producer-only implementation (no alternative tokens).
+struct LogprobEntry: Encodable {
+    let token: String
+    let logprob: Double
+    let bytes: [Int]
+    let topLogprobs: [LogprobEntry]
+
+    init(token: String, logprob: Double, bytes: [Int], topLogprobs: [LogprobEntry] = []) {
+        self.token = token
+        self.logprob = logprob
+        self.bytes = bytes
+        self.topLogprobs = topLogprobs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case token, logprob, bytes
+        case topLogprobs = "top_logprobs"
     }
 }
 

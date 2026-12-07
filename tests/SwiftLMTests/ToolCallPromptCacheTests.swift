@@ -121,7 +121,7 @@ final class ToolCallPromptCacheTests: XCTestCase {
     // MARK: What stays the same
 
     func testTextTurnsStillSaveOnce() async throws {
-        let text: [Generation] = [.chunk("Sunny", tokenId: 1), .chunk(".", tokenId: 2), info(tokens: 2)]
+        let text: [Generation] = [.chunk("Sunny", tokenId: 1, logprob: 0), .chunk(".", tokenId: 2, logprob: 0), info(tokens: 2)]
         let nonStreaming = try await nonStreamingSaves(for: text)
         XCTAssertEqual(nonStreaming.saves, 1)
         let streaming = try await streamingSaves(for: text)

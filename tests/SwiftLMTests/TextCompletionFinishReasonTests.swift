@@ -57,7 +57,7 @@ final class TextCompletionFinishReasonTests: XCTestCase {
 
     func testMaxTokensReportsLength() async throws {
         let body = try await respond(to: [
-            .chunk("one", tokenId: 1), .chunk(" two", tokenId: 2),
+            .chunk("one", tokenId: 1, logprob: 0), .chunk(" two", tokenId: 2, logprob: 0),
             info(stopReason: .length, tokens: 2),
         ])
         XCTAssertEqual(try finishReason(body), "length")
@@ -67,7 +67,7 @@ final class TextCompletionFinishReasonTests: XCTestCase {
 
     func testEndOfSequenceReportsStop() async throws {
         let body = try await respond(to: [
-            .chunk("done", tokenId: 1), info(stopReason: .stop, tokens: 1),
+            .chunk("done", tokenId: 1, logprob: 0), info(stopReason: .stop, tokens: 1),
         ])
         XCTAssertEqual(try finishReason(body), "stop")
     }
@@ -76,7 +76,7 @@ final class TextCompletionFinishReasonTests: XCTestCase {
     /// on the same chunk: the text was cut at the stop, so that is what happened.
     func testClientStopSequenceReportsStop() async throws {
         let body = try await respond(to: [
-            .chunk("alpha", tokenId: 1), .chunk("<|end|>beta", tokenId: 2),
+            .chunk("alpha", tokenId: 1, logprob: 0), .chunk("<|end|>beta", tokenId: 2, logprob: 0),
             info(stopReason: .length, tokens: 2),
         ], stop: ["<|end|>"])
         XCTAssertEqual(try finishReason(body), "stop")
@@ -88,7 +88,7 @@ final class TextCompletionFinishReasonTests: XCTestCase {
     /// the decoder buffers), and that must survive the finish_reason change.
     func testUsageStillComesFromTheInfoEvent() async throws {
         let body = try await respond(to: [
-            .chunk("x", tokenId: 1), info(stopReason: .length, tokens: 7),
+            .chunk("x", tokenId: 1, logprob: 0), info(stopReason: .length, tokens: 7),
         ])
         let usage = try XCTUnwrap(body["usage"] as? [String: Any])
         XCTAssertEqual(usage["completion_tokens"] as? Int, 7)

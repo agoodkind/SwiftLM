@@ -88,7 +88,7 @@ final class ClientDisconnectTests: XCTestCase {
         let producer = Task {
             var token = 0
             while !Task.isCancelled {
-                if case .terminated = continuation.yield(.chunk("x", tokenId: token)) { return }
+                if case .terminated = continuation.yield(.chunk("x", tokenId: token, logprob: 0)) { return }
                 token += 1
                 try? await Task.sleep(nanoseconds: 2_000_000)
             }
@@ -142,7 +142,7 @@ final class ClientDisconnectTests: XCTestCase {
     func testNonStreamingGenerationCompletesNormallyAndRemovesTheWatch() async throws {
         let channel = EmbeddedChannel()
         let (stream, continuation) = AsyncStream<Generation>.makeStream()
-        for token in 1...3 { continuation.yield(.chunk("word ", tokenId: token)) }
+        for token in 1...3 { continuation.yield(.chunk("word ", tokenId: token, logprob: 0)) }
         continuation.yield(.info(GenerateCompletionInfo(
             promptTokenCount: 3, generationTokenCount: 3, promptTime: 0, generationTime: 0,
             stopReason: .stop)))

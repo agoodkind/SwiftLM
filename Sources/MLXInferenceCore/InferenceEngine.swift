@@ -653,7 +653,7 @@ extension InferenceEngine {
         messages: [ChatMessage],
         config: GenerationConfig = .default
     ) -> AsyncStream<GenerationToken> {
-        AsyncStream { continuation in
+        AsyncStream<GenerationToken> { (continuation: AsyncStream<GenerationToken>.Continuation) in
             Task { @MainActor in
                 guard let container = self.container else {
                     continuation.finish(); return
@@ -786,7 +786,7 @@ extension InferenceEngine {
                     for await generation in stream {
                         guard !Task.isCancelled else { break }
 
-                        if case .chunk(let text, tokenId: _) = generation {
+                        if let text = generation.chunk {
                             // Record time-to-first-token on the very first chunk
                             if firstTokenDate == nil {
                                 firstTokenDate = Date()

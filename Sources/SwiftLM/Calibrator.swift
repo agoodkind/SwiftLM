@@ -245,7 +245,7 @@ enum Calibrator {
                     context: context.withInlineReasoning
                 ) {
                     switch result {
-                    case .chunk(_, tokenId: _):
+                    case .chunk:
                         if firstTokenTime == nil {
                             firstTokenTime = Date()
                         }
