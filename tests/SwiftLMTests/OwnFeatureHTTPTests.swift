@@ -95,7 +95,8 @@ final class OwnFeatureHTTPTests: XCTestCase {
     let reused = try XCTUnwrap(Int(output[reusedRange]))
     let prompt = try XCTUnwrap(Int(output[promptRange]))
     XCTAssertGreaterThan(reused, 0)
-    XCTAssertEqual(reused, prompt)
+    // SwiftLM replays the final prompt token after restoring the full-attention cache.
+    XCTAssertEqual(reused, prompt - 1)
   }
 
   private func responseText(_ response: Data, streaming: Bool) throws -> String {
